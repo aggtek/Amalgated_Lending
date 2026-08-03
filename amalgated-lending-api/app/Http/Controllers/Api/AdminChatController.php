@@ -9,8 +9,6 @@ use App\Models\SupportChatFeedback;
 use App\Models\SupportConversation;
 use App\Services\ChatMessageReceiptService;
 use App\Services\NodeChatBroadcastService;
-use App\Services\SupportConversationHandoffService;
-use App\Services\VisitorMessageLimitService;
 use App\Support\SupportChatPresenter;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -76,18 +74,12 @@ class AdminChatController extends Controller
                 });
                 break;
             case 'ai_handled':
-                $query->where('sc.status', '=', SupportConversationHandoffService::STATUS_AI_ACTIVE)
-                    ->where(function ($q) {
-                        $q->where('sc.ai_enabled', true)->orWhereNull('sc.ai_enabled');
-                    })
-                    ->whereNull('sc.assigned_to')
+                $query->where('sc.mode', '=', 'ai')
                     ->where('sc.last_responder_type', '=', 'ai');
                 break;
             case 'human_handled':
                 $query->where(function ($q) {
                     $q->where('sc.mode', '=', 'human')
-                        ->orWhere('sc.status', '=', SupportConversationHandoffService::STATUS_HUMAN_ASSISTED)
-                        ->orWhere('sc.ai_enabled', '=', 0)
                         ->orWhere('sc.last_responder_type', '=', 'admin');
                 });
                 break;
@@ -130,6 +122,8 @@ class AdminChatController extends Controller
                 'admin_users.name as admin_name',
                 'visitor_msg.visitor_id as visitor_id',
                 'sc.mode as conv_mode',
+                'sc.ai_enabled as conv_ai_enabled',
+                'sc.support_agent_replied as conv_support_agent_replied',
                 'sc.status as conv_status',
                 'sc.needs_human as conv_needs_human',
                 'sc.guest_name',
@@ -137,12 +131,6 @@ class AdminChatController extends Controller
                 'sc.unread_admin',
                 'sc.last_responder_type',
                 'sc.assigned_to',
-                'sc.ai_enabled as conv_ai_enabled',
-                'sc.human_takeover_at as conv_human_takeover_at',
-                'sc.visitor_message_count',
-                'sc.visitor_chat_locked',
-                'sc.first_agent_response_received',
-                'sc.first_agent_response_at',
                 DB::raw("{$convLastActivitySql} as conv_last_message_at"),
                 'sc.updated_at as conv_updated_at',
             ]);
@@ -172,9 +160,6 @@ class AdminChatController extends Controller
             $warehouseStatus = $row->conv_status ?: 'open';
             $lastActivity = $row->conv_last_message_at ?: $row->last_message_at;
             $visitorType = ($row->conv_mode ?? 'ai') === 'human' ? 'human' : 'ai';
-            $aiEnabled = isset($row->conv_ai_enabled)
-                ? (bool) $row->conv_ai_enabled
-                : $visitorType !== 'human';
 
             return [
                 'id' => $row->session_id,
@@ -182,19 +167,14 @@ class AdminChatController extends Controller
                 'visitor_id' => $row->visitor_id,
                 'visitor_name' => $row->guest_name ?: 'Website Visitor',
                 'visitor_email' => $row->guest_email,
-                'status' => $row->conv_status ?: SupportConversationHandoffService::STATUS_AI_ACTIVE,
-                'conversation_status' => $row->conv_status ?: SupportConversationHandoffService::STATUS_AI_ACTIVE,
-                'lifecycle_status' => SupportConversation::mapStatusToLifecycle(
-                    $row->conv_status ?: SupportConversationHandoffService::STATUS_AI_ACTIVE
-                ),
+                'status' => $warehouseStatus,
+                'lifecycle_status' => SupportConversation::mapStatusToLifecycle($warehouseStatus),
                 'visitor_type' => $visitorType,
                 'mode' => $row->conv_mode ?: 'ai',
-                'ai_enabled' => $aiEnabled,
+                'ai_enabled' => $row->conv_ai_enabled !== null ? (bool) $row->conv_ai_enabled : ($row->conv_mode ?: 'ai') === 'ai',
+                'support_agent_replied' => (bool) ($row->conv_support_agent_replied ?? false),
                 'needs_human' => (bool) $row->conv_needs_human,
                 'assigned_to' => $row->assigned_to,
-                'assigned_agent_id' => $row->assigned_to,
-                'human_takeover_at' => $row->conv_human_takeover_at,
-                'taken_over_at' => $row->conv_human_takeover_at,
                 'last_handling' => $row->last_responder_type,
                 'last_message_at' => $lastActivity,
                 'updated_at' => $lastActivity,
@@ -203,12 +183,6 @@ class AdminChatController extends Controller
                 /** CRM UI historically used admin_unread_count */
                 'admin_unread_count' => $uc,
                 'visitor_message_count' => (int) $row->visitor_message_count,
-                'visitor_message_count' => (int) ($row->visitor_message_count ?? 0),
-                'visitor_chat_locked' => (bool) ($row->visitor_chat_locked ?? false),
-                'first_agent_response_received' => (bool) ($row->first_agent_response_received ?? false),
-                'first_agent_response_at' => $row->first_agent_response_at,
-                'visitor_send_locked' => (bool) ($row->visitor_chat_locked ?? false),
-                'consecutive_visitor_messages' => (int) ($row->visitor_message_count ?? 0),
                 'last_message' => $row->message_id ? SupportChatPresenter::message($latestChat) : null,
             ];
         });
@@ -325,7 +299,6 @@ class AdminChatController extends Controller
                 'id',
                 'session_id',
                 'visitor_id',
-                'dedupe_key',
                 'sender_type',
                 'sender_name',
                 'rating',
@@ -376,40 +349,50 @@ class AdminChatController extends Controller
             return response()->json(['message' => 'Invalid message.'], 422);
         }
 
+        $agentId = $request->user()?->id;
+
         $conv = SupportConversation::query()->firstOrCreate(
             ['session_id' => trim($sessionId)],
-            [
-                'mode' => 'human',
-                'ai_enabled' => false,
-                'status' => SupportConversationHandoffService::STATUS_HUMAN_ASSISTED,
-            ],
+            ['mode' => 'human', 'ai_enabled' => false, 'status' => 'in_progress']
         );
-
-        /** @var \App\Models\User|null $agent */
-        $agent = $request->user();
 
         $message = ChatMessage::create([
             'support_conversation_id' => $conv->id,
             'session_id' => $conv->session_id,
             'message' => $clean,
             'sender_type' => 'admin',
-            'sender_name' => $agent?->name,
+            'sender_name' => $request->user()?->name,
             'is_from_visitor' => false,
             'is_from_admin' => true,
-            'admin_user_id' => $agent?->id,
+            'admin_user_id' => $agentId,
         ]);
 
-        SupportConversationHandoffService::applyHumanTakeover($conv, $agent?->id);
+        $conv->mode = 'human';
+        $conv->ai_enabled = false;
+        $conv->support_agent_replied = true;
+        $conv->needs_human = true;
+        $conv->status = 'in_progress';
         $conv->last_responder_type = 'admin';
         $conv->last_staff_message_at = now();
         $conv->unread_admin = 0;
-        VisitorMessageLimitService::recordAdminFirstReply($conv);
+        if (! $conv->human_assisted_at) {
+            $conv->human_assisted_at = now();
+        }
+        if ($agentId && ! $conv->assigned_to) {
+            $conv->assigned_to = $agentId;
+            SupportAssignment::query()->create([
+                'support_conversation_id' => $conv->id,
+                'user_id' => $agentId,
+                'assigned_at' => now(),
+            ]);
+        }
         $conv->save();
 
         $message->loadMissing('adminUser:id,name');
 
-        NodeChatBroadcastService::relayAdminReply($message, handoff: true);
-        NodeChatBroadcastService::relayHandoff($conv->session_id, $agent?->id);
+        NodeChatBroadcastService::relayAdminReply($message, [
+            'assigned_to' => $conv->assigned_to,
+        ]);
 
         return response()->json([
             'ok' => true,
@@ -437,58 +420,32 @@ class AdminChatController extends Controller
         $sid = trim($sessionId);
         $conv = SupportConversation::query()->firstOrCreate(
             ['session_id' => $sid],
-            [
-                'mode' => 'ai',
-                'ai_enabled' => true,
-                'status' => SupportConversationHandoffService::STATUS_AI_ACTIVE,
-            ]
+            ['mode' => 'ai', 'status' => 'open']
         );
 
         if (isset($data['status']) && $data['status'] !== '') {
             $normalized = SupportConversation::mapLifecycleToStatus(strtolower(trim((string) $data['status'])));
-            $allowed = [
-                SupportConversationHandoffService::STATUS_AI_ACTIVE,
-                SupportConversationHandoffService::STATUS_HUMAN_ASSISTED,
-                SupportConversationHandoffService::STATUS_CLOSED,
-                SupportConversationHandoffService::STATUS_ARCHIVED,
-                'open',
-                'in_progress',
-                'resolved',
-            ];
+            $allowed = ['open', 'in_progress', 'resolved', 'archived'];
             if (! in_array($normalized, $allowed, true)) {
                 return response()->json([
                     'message' => 'Invalid status.',
-                    'errors' => ['status' => ['Must be one of: '.implode(', ', $allowed).'.']],
+                    'errors' => ['status' => ['Must be one of: '.implode(', ', $allowed).', active, pending, closed.']],
                 ], 422);
             }
-            if ($normalized === SupportConversationHandoffService::STATUS_AI_ACTIVE) {
-                $user = $request->user();
-                if (! $user || ! $user->canAccessAdminPortal()) {
-                    return response()->json(['message' => 'Only admin staff may resume AI assistance.'], 403);
-                }
-                SupportConversationHandoffService::resumeAi($conv);
-            } elseif ($normalized === SupportConversationHandoffService::STATUS_HUMAN_ASSISTED) {
-                SupportConversationHandoffService::applyHumanTakeover($conv, $request->user()?->id);
-            } else {
-                $conv->status = $normalized;
-                if ($conv->status === SupportConversationHandoffService::STATUS_CLOSED) {
-                    $conv->resolved_at = now();
-                }
+            $conv->status = $normalized;
+            if ($conv->status === 'resolved') {
+                $conv->resolved_at = now();
             }
         }
         if ($request->has('needs_human')) {
             $conv->needs_human = (bool) $data['needs_human'];
         }
         if (isset($data['mode']) && $data['mode'] !== '') {
-            $incomingMode = strtolower((string) $data['mode']);
-            if ($incomingMode === 'ai') {
-                $user = $request->user();
-                if (! $user || ! $user->canAccessAdminPortal()) {
-                    return response()->json(['message' => 'Only admin staff may resume AI assistance.'], 403);
-                }
-                SupportConversationHandoffService::resumeAi($conv);
-            } else {
-                SupportConversationHandoffService::applyHumanTakeover($conv, $request->user()?->id);
+            $nextMode = strtolower((string) $data['mode']) === 'ai' ? 'ai' : 'human';
+            $conv->mode = $nextMode;
+            $conv->ai_enabled = $nextMode === 'ai';
+            if ($nextMode === 'ai') {
+                $conv->needs_human = false;
             }
         }
         if ($hasUnread) {
@@ -497,21 +454,17 @@ class AdminChatController extends Controller
         $conv->save();
 
         if (isset($data['mode']) && $data['mode'] !== '') {
-            NodeChatBroadcastService::relayModeChange($sid, (string) $conv->mode);
+            NodeChatBroadcastService::syncConversationMode(
+                $conv->session_id,
+                $conv->mode,
+                (bool) $conv->ai_enabled,
+            );
         }
 
-        return response()->json([
-            'ok' => true,
-            'data' => array_merge(
-                $conv->only([
-                    'session_id', 'mode', 'ai_enabled', 'status', 'needs_human', 'assigned_to', 'human_takeover_at', 'unread_admin',
-                ]),
-                [
-                    'assigned_agent_id' => $conv->assigned_to,
-                    'taken_over_at' => optional($conv->human_takeover_at)?->toIso8601String(),
-                ],
-            ),
-        ]);
+        return response()->json(['ok' => true, 'data' => $conv->only([
+            'session_id', 'mode', 'ai_enabled', 'support_agent_replied', 'human_assisted_at',
+            'status', 'needs_human', 'assigned_to', 'unread_admin',
+        ])]);
     }
 
     public function assignConversation(Request $request, string $sessionId): JsonResponse

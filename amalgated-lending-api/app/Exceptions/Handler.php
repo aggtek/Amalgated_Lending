@@ -4,7 +4,6 @@ namespace App\Exceptions;
 
 use App\Support\BorrowerVerificationUrl;
 use Illuminate\Foundation\Exceptions\Handler as ExceptionHandler;
-use App\Support\AuthRateLimit;
 use Illuminate\Http\Exceptions\ThrottleRequestsException;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Exceptions\InvalidSignatureException;
@@ -53,33 +52,34 @@ class Handler extends ExceptionHandler
             //
         });
 
-        $this->renderable(function (ThrottleRequestsException $e, $request) {
+        $this->renderable(function (ThrottleRequestsException $e, Request $request) {
             $headers = $e->getHeaders();
-            $seconds = max(1, min(AuthRateLimit::LOCKOUT_DECAY_SECONDS, (int) ($headers['Retry-After'] ?? AuthRateLimit::LOCKOUT_DECAY_SECONDS)));
-
-            if ($request->is('api/*/admin/login')) {
-                $message = 'Too many failed login attempts. Please wait '.$seconds.' seconds before trying again.';
-            } elseif ($request->is('api/*/borrower/login', 'api/*/auth/login')) {
-                $message = 'Too many failed login attempts. Please wait '.$seconds.' seconds before trying again.';
-            } elseif ($request->is('api/*/borrower/forgot-password', 'api/*/admin/forgot-password', 'api/*/borrower/otp/request', 'api/*/borrower/password/forgot-otp')) {
-                $message = 'Too many password reset requests. Please wait '.$seconds.' seconds before trying again.';
-            } elseif ($request->is('api/*/borrower/otp/verify', 'api/*/borrower/verify-otp')) {
-                $message = 'Too many verification attempts. Please wait '.$seconds.' seconds before trying again.';
-            } elseif ($request->is('api/*/public/chat/*', 'api/*/chatbot/*')) {
-                $message = 'Too many chat requests. Please wait '.$seconds.' seconds before trying again.';
-            } else {
-                $message = 'Too many requests. Please wait '.$seconds.' seconds before trying again.';
-            }
+            $retryAfter = (int) ($headers['Retry-After'] ?? $headers['retry-after'] ?? 60);
+            $isAuthFlow = $request->is(
+                'api/v1/admin/login',
+                'api/v1/borrower/login',
+                'api/v1/auth/login',
+                'api/v1/borrower/otp/*',
+                'api/v1/borrower/verify-otp',
+                'api/v1/borrower/forgot-password',
+                'api/v1/borrower/password/*',
+                'api/v1/borrower/reset-password',
+                'api/v1/admin/forgot-password',
+                'api/v1/password/reset',
+            );
+            $message = $isAuthFlow
+                ? "Too many failed login attempts. Please wait {$retryAfter} seconds before trying again."
+                : "Too many requests. Please wait {$retryAfter} seconds before trying again.";
 
             if ($request->expectsJson()) {
                 return response()->json([
                     'ok' => false,
                     'message' => $message,
-                    'retry_after' => $seconds,
-                ], 429, $e->getHeaders());
+                    'retry_after' => $retryAfter,
+                ], 429, $headers);
             }
 
-            return response($message, 429, $e->getHeaders());
+            return response($message, 429, $headers);
         });
 
         $this->renderable(function (InvalidSignatureException $e, $request) {

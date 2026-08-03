@@ -8,7 +8,7 @@ export default function PasswordInput({
   required,
   minLength,
   maxLength,
-  disabled = false,
+  disabled,
   className = '',
   inputClassName = '',
 }) {

@@ -14,7 +14,6 @@ use App\Http\Controllers\Api\BorrowerAuthController;
 use App\Http\Controllers\Api\BorrowerController;
 use App\Http\Controllers\Api\BorrowerEmailVerificationController;
 use App\Http\Controllers\Api\BorrowerLendingSignatureController;
-use App\Http\Controllers\Api\BorrowerCoMakerController;
 use App\Http\Controllers\Api\BorrowerLoanApplicationWizardController;
 use App\Http\Controllers\Api\BorrowerNotificationController;
 use App\Http\Controllers\Api\BorrowerPortalController;
@@ -34,9 +33,7 @@ use App\Http\Controllers\Api\InternalChatRagController;
 use App\Http\Controllers\Api\LivenessController;
 use App\Http\Controllers\Api\LoanApplicationController;
 use App\Http\Controllers\Api\LoanComputationController;
-use App\Http\Controllers\Api\CoMakerController;
 use App\Http\Controllers\Api\LoanController;
-use App\Http\Controllers\Api\LoanDocumentController;
 use App\Http\Controllers\Api\LoanProductController;
 use App\Http\Controllers\Api\MessageController;
 use App\Http\Controllers\Api\NavigationController;
@@ -66,7 +63,6 @@ use App\Http\Controllers\Api\TravelAssistanceController;
 use App\Http\Controllers\Api\TravelLoanApplicationAdminController;
 use App\Http\Controllers\Api\TravelLoanWizardController;
 use App\Http\Controllers\Api\UserController;
-use App\Support\AuthRateLimit;
 use Illuminate\Support\Facades\Route;
 
 /*
@@ -76,35 +72,42 @@ use Illuminate\Support\Facades\Route;
 Route::prefix('v1')->group(function () {
     Route::get('/health', HealthCheckController::class);
 
-    Route::middleware(['throttle:'.AuthRateLimit::ADMIN_LOGIN])->withoutMiddleware(['throttle:api'])->group(function () {
-        Route::post('/admin/login', [AdminAuthController::class, 'login']);
-    });
-
-    Route::middleware(['throttle:'.AuthRateLimit::BORROWER_LOGIN])->withoutMiddleware(['throttle:api'])->group(function () {
-        Route::post('/borrower/login', [BorrowerAuthController::class, 'login']);
-    });
-
-    Route::middleware(['throttle:'.AuthRateLimit::GENERIC_LOGIN])->withoutMiddleware(['throttle:api'])->group(function () {
-        Route::post('/auth/login', [AuthController::class, 'login']);
-    });
-
-    Route::middleware(['throttle:'.AuthRateLimit::REGISTER])->withoutMiddleware(['throttle:api'])->group(function () {
-        Route::post('/borrower/register', [BorrowerAuthController::class, 'register']);
-    });
-
-    Route::middleware(['throttle:'.AuthRateLimit::OTP_VERIFY])->withoutMiddleware(['throttle:api'])->group(function () {
-        Route::post('/borrower/otp/verify', [BorrowerAuthController::class, 'verifyOtpLogin']);
-        Route::post('/borrower/verify-otp', [BorrowerAuthController::class, 'verifyOtpLogin']);
-    });
-
-    Route::middleware(['throttle:'.AuthRateLimit::PASSWORD_RESET])->withoutMiddleware(['throttle:api'])->group(function () {
-        Route::post('/borrower/otp/request', [BorrowerAuthController::class, 'requestOtp']);
-        Route::post('/borrower/forgot-password', [PasswordResetController::class, 'requestBorrower']);
-        Route::post('/borrower/password/forgot-otp', [BorrowerAuthController::class, 'requestPasswordOtp']);
-        Route::post('/borrower/reset-password', [BorrowerAuthController::class, 'resetPasswordWithOtp']);
-        Route::post('/admin/forgot-password', [PasswordResetController::class, 'requestAdmin']);
-        Route::post('/password/reset', [PasswordResetController::class, 'reset']);
-    });
+    Route::post('/admin/login', [AdminAuthController::class, 'login'])
+        ->withoutMiddleware(['throttle:api'])
+        ->middleware('throttle:auth-admin-login');
+    Route::post('/borrower/login', [BorrowerAuthController::class, 'login'])
+        ->withoutMiddleware(['throttle:api'])
+        ->middleware('throttle:auth-login');
+    Route::post('/borrower/register', [BorrowerAuthController::class, 'register'])
+        ->withoutMiddleware(['throttle:api'])
+        ->middleware('throttle:auth-register');
+    Route::post('/borrower/otp/request', [BorrowerAuthController::class, 'requestOtp'])
+        ->withoutMiddleware(['throttle:api'])
+        ->middleware('throttle:auth-password-reset');
+    Route::post('/borrower/otp/verify', [BorrowerAuthController::class, 'verifyOtpLogin'])
+        ->withoutMiddleware(['throttle:api'])
+        ->middleware('throttle:auth-otp-verify');
+    Route::post('/borrower/verify-otp', [BorrowerAuthController::class, 'verifyOtpLogin'])
+        ->withoutMiddleware(['throttle:api'])
+        ->middleware('throttle:auth-otp-verify');
+    Route::post('/auth/login', [AuthController::class, 'login'])
+        ->withoutMiddleware(['throttle:api'])
+        ->middleware('throttle:auth-login');
+    Route::post('/borrower/forgot-password', [PasswordResetController::class, 'requestBorrower'])
+        ->withoutMiddleware(['throttle:api'])
+        ->middleware('throttle:auth-password-reset');
+    Route::post('/borrower/password/forgot-otp', [BorrowerAuthController::class, 'requestPasswordOtp'])
+        ->withoutMiddleware(['throttle:api'])
+        ->middleware('throttle:auth-password-reset');
+    Route::post('/borrower/reset-password', [BorrowerAuthController::class, 'resetPasswordWithOtp'])
+        ->withoutMiddleware(['throttle:api'])
+        ->middleware('throttle:auth-password-reset');
+    Route::post('/admin/forgot-password', [PasswordResetController::class, 'requestAdmin'])
+        ->withoutMiddleware(['throttle:api'])
+        ->middleware('throttle:auth-password-reset');
+    Route::post('/password/reset', [PasswordResetController::class, 'reset'])
+        ->withoutMiddleware(['throttle:api'])
+        ->middleware('throttle:auth-password-reset');
 
     /** Signed verification (SPA JSON + legacy query); browser inbox links use web routes. */
     Route::middleware(['throttle:72,1'])->group(function () {
@@ -155,12 +158,10 @@ Route::prefix('v1')->group(function () {
     Route::post('/public/inquiry', [PublicInquiryController::class, 'store'])->middleware('throttle:20,1');
     Route::get('/public/leads/{lead}/messages', [PublicLeadController::class, 'messages']);
     Route::post('/public/leads/{lead}/messages', [PublicLeadController::class, 'sendMessage']);
-    Route::post('/public/chat/messages', [PublicChatController::class, 'storeMessage'])->middleware('throttle:120,1');
+    Route::post('/public/chat/messages', [PublicChatController::class, 'storeMessage']);
     Route::get('/public/chat/messages/{sessionId}', [PublicChatController::class, 'messages']);
     /** Aliases aligned with unified support API naming */
-    Route::post('/public/chat/send', [PublicChatController::class, 'storeMessage'])
-        ->middleware('throttle:120,1')
-        ->withoutMiddleware(['throttle:api']);
+    Route::post('/public/chat/send', [PublicChatController::class, 'storeMessage'])->middleware('throttle:120,1');
     Route::get('/public/chat/history/{sessionId}', [PublicChatController::class, 'messages']);
     Route::get('/public/chat/conversation-meta/{sessionId}', [PublicChatController::class, 'conversationMeta']);
     Route::post('/public/chat/feedback', [PublicChatController::class, 'feedbackStore'])->middleware('throttle:45,1');
@@ -174,19 +175,13 @@ Route::prefix('v1')->group(function () {
     Route::post('/chatbot/feedback', [ChatbotFeedbackController::class, 'store'])->middleware('throttle:30,1');
 
     Route::post('/internal/support/sync/message', [SupportChatSyncController::class, 'syncMessage'])
-        ->middleware(['support.sync', 'throttle:600,1'])
-        ->withoutMiddleware(['throttle:api']);
+        ->middleware(['support.sync', 'throttle:600,1']);
     Route::post('/internal/support/sync/feedback', [SupportChatSyncController::class, 'syncFeedback'])
-        ->middleware(['support.sync', 'throttle:120,1'])
-        ->withoutMiddleware(['throttle:api']);
-    Route::get('/internal/support/sync/conversation/{sessionId}', [SupportChatSyncController::class, 'conversationState'])
-        ->middleware(['support.sync', 'throttle:600,1'])
-        ->withoutMiddleware(['throttle:api']);
+        ->middleware(['support.sync', 'throttle:120,1']);
     Route::post('/internal/chat/rag/context', [InternalChatRagController::class, 'context'])
-        ->middleware(['support.sync', 'throttle:120,1'])
-        ->withoutMiddleware(['throttle:api']);
+        ->middleware(['support.sync', 'throttle:120,1']);
 
-    Route::middleware(['auth:api', 'active', 'maintenance.app', 'session.timeout'])->group(function () {
+    Route::middleware(['auth:api', 'active'])->group(function () {
         Route::get('/loan-applications/draft', [DocumentLoanApplicationController::class, 'currentDraft']);
         Route::get('/application/{documentLoanApplication}/print', [DocumentLoanApplicationController::class, 'printApplication']);
         Route::get('/loan-applications/{documentLoanApplication}', [DocumentLoanApplicationController::class, 'show']);
@@ -234,28 +229,13 @@ Route::prefix('v1')->group(function () {
         Route::middleware('permission:loans.approve')->group(function () {
             Route::post('/loans', [LoanController::class, 'store']);
             Route::patch('/loans/{loan}/document-review', [LoanController::class, 'patchDocumentReview']);
-            Route::patch('/loans/{loan}/property-appraisal', [LoanController::class, 'updatePropertyAppraisal']);
             Route::post('/applications/{loan}/pre-approve', [LoanController::class, 'preApprove']);
             Route::post('/applications/{loan}/return-to-pending', [LoanController::class, 'returnToPending']);
             Route::post('/loans/{loan}/approve', [LoanController::class, 'approve']);
             Route::post('/loans/{loan}/reject', [LoanController::class, 'reject']);
-            Route::get('/loans/{loan}/co-makers', [CoMakerController::class, 'index']);
-            Route::post('/loans/{loan}/co-makers', [CoMakerController::class, 'store']);
-            Route::put('/loans/{loan}/co-makers/{coMaker}', [CoMakerController::class, 'update']);
-            Route::delete('/loans/{loan}/co-makers/{coMaker}', [CoMakerController::class, 'destroy']);
-            Route::post('/loans/{loan}/co-makers/{coMaker}/review', [CoMakerController::class, 'review']);
-            Route::get('/loans/{loan}/documents', [LoanDocumentController::class, 'index']);
-            Route::post('/loans/{loan}/documents', [LoanDocumentController::class, 'store']);
-            Route::post('/loans/{loan}/documents/{document}/replace', [LoanDocumentController::class, 'replace']);
-            Route::delete('/loans/{loan}/documents/{document}', [LoanDocumentController::class, 'destroy']);
             Route::put('/loan/{loanApplication}', [TravelLoanApplicationAdminController::class, 'update']);
             Route::delete('/loan/{loanApplication}', [TravelLoanApplicationAdminController::class, 'destroy']);
             Route::post('/loan/{loanApplication}/receipt', [TravelLoanApplicationAdminController::class, 'upsertReceipt']);
-        });
-
-        Route::middleware('permission:loans.edit_amount|loans.approve')->group(function () {
-            Route::patch('/loans/{loan}/approved-amount', [LoanController::class, 'updateApprovedAmount']);
-            Route::patch('/loans/{loan}/application-loan-amount', [LoanController::class, 'updateApplicationLoanAmount']);
         });
 
         Route::middleware('permission:loans.view')->group(function () {
@@ -293,7 +273,7 @@ Route::prefix('v1')->group(function () {
             Route::delete('/borrowers/{borrower}/permanent', [BorrowerController::class, 'permanentDestroy']);
         });
 
-        Route::middleware('permission:borrowers.archive|borrowers.delete')->group(function () {
+        Route::middleware('permission:borrowers.archive')->group(function () {
             Route::post('/borrowers/{borrower}/archive', [BorrowerController::class, 'archive']);
         });
 
@@ -347,19 +327,13 @@ Route::prefix('v1')->group(function () {
         Route::middleware('permission:cms.manage')->group(function () {
             Route::get('/cms', [CmsController::class, 'index']);
             Route::post('/cms', [CmsController::class, 'upsert']);
-            Route::post('/cms/newsletter-publish', [CmsController::class, 'publishNewsletter']);
             Route::get('/newsletter-subscribers', [CmsController::class, 'newsletterSubscribers']);
         });
 
-        Route::get('/settings', [SystemSettingController::class, 'index']);
-        Route::get('/settings/{key}', [SystemSettingController::class, 'show']);
-
-        Route::middleware('settings.write')->group(function () {
-            Route::post('/settings/batch', [SystemSettingController::class, 'batchUpsert']);
+        Route::middleware('permission:settings.manage')->group(function () {
+            Route::get('/settings', [SystemSettingController::class, 'index']);
+            Route::get('/settings/{key}', [SystemSettingController::class, 'show']);
             Route::post('/settings/{key}', [SystemSettingController::class, 'upsert']);
-        });
-
-        Route::middleware('permission:settings.manage|settings.communication.manage')->group(function () {
             Route::get('/admin/email/status', [AdminEmailController::class, 'status']);
             Route::get('/admin/email/health', [AdminEmailController::class, 'health']);
             Route::get('/admin/email/logs', [AdminEmailController::class, 'logs']);
@@ -393,11 +367,11 @@ Route::prefix('v1')->group(function () {
             Route::get('/notifications', [NotificationController::class, 'index']);
             Route::post('/notifications/read-all', [NotificationController::class, 'markAllRead']);
             Route::post('/notifications/mark-all-read', [NotificationController::class, 'markAllRead']);
+            Route::delete('/notifications/clear-all', [NotificationController::class, 'clearAll']);
+            Route::post('/notifications/{notification}/read', [NotificationController::class, 'markRead']);
+            Route::post('/notifications/{notification}/unread', [NotificationController::class, 'markUnread']);
+            Route::delete('/notifications/{notification}', [NotificationController::class, 'destroy']);
             Route::post('/notifications/bulk-delete', [NotificationController::class, 'bulkDestroy']);
-            Route::match(['delete', 'post'], '/notifications/clear-all', [NotificationController::class, 'clearAll']);
-            Route::post('/notifications/{notification}/read', [NotificationController::class, 'markRead'])->whereNumber('notification');
-            Route::post('/notifications/{notification}/unread', [NotificationController::class, 'markUnread'])->whereNumber('notification');
-            Route::delete('/notifications/{notification}', [NotificationController::class, 'destroy'])->whereNumber('notification');
             Route::get('/notification-preferences', [NotificationPreferenceController::class, 'show']);
             Route::put('/notification-preferences', [NotificationPreferenceController::class, 'update']);
         });
@@ -511,12 +485,6 @@ Route::prefix('v1')->group(function () {
         Route::patch('/loan-applications/{loanApplication}', [BorrowerLoanApplicationWizardController::class, 'update']);
         Route::post('/loan-applications/{loanApplication}/documents/{docKey}', [BorrowerLoanApplicationWizardController::class, 'uploadDocument']);
         Route::delete('/loan-applications/{loanApplication}/documents/{docKey}', [BorrowerLoanApplicationWizardController::class, 'removeDocument']);
-        Route::get('/loan-applications/{loanApplication}/co-makers', [BorrowerCoMakerController::class, 'index']);
-        Route::post('/loan-applications/{loanApplication}/co-makers', [BorrowerCoMakerController::class, 'store']);
-        Route::put('/loan-applications/{loanApplication}/co-makers/{coMaker}', [BorrowerCoMakerController::class, 'update']);
-        Route::delete('/loan-applications/{loanApplication}/co-makers/{coMaker}', [BorrowerCoMakerController::class, 'destroy']);
-        Route::post('/loan-applications/{loanApplication}/co-makers/{coMaker}/documents/{category}', [BorrowerCoMakerController::class, 'uploadDocument']);
-        Route::delete('/loan-applications/{loanApplication}/co-makers/{coMaker}/documents/{document}', [BorrowerCoMakerController::class, 'destroyDocument']);
         Route::post('/loan-applications/{loanApplication}/validate-step', [BorrowerLoanApplicationWizardController::class, 'validateStep']);
         Route::post('/loan-applications/{loanApplication}/signature', [BorrowerLoanApplicationWizardController::class, 'saveSignature']);
         Route::post('/loan-applications/{loanApplication}/submit', [BorrowerLoanApplicationWizardController::class, 'submit']);
@@ -550,11 +518,12 @@ Route::prefix('v1')->group(function () {
         Route::post('/notifications/read-all', [BorrowerNotificationController::class, 'markAllRead']);
         Route::post('/notifications/mark-all-read', [BorrowerNotificationController::class, 'markAllRead']);
         Route::post('/notifications/bulk-delete', [BorrowerNotificationController::class, 'bulkDestroy']);
-        Route::match(['delete', 'post'], '/notifications/clear-all', [BorrowerNotificationController::class, 'clearAll']);
-        Route::delete('/notifications/{borrowerNotification}', [BorrowerNotificationController::class, 'destroy'])->whereNumber('borrowerNotification');
-        Route::post('/notifications/{borrowerNotification}/read', [BorrowerNotificationController::class, 'markRead'])->whereNumber('borrowerNotification');
-        Route::post('/notifications/{borrowerNotification}/unread', [BorrowerNotificationController::class, 'markUnread'])->whereNumber('borrowerNotification');
-        Route::post('/notifications/{borrowerNotification}/archive', [BorrowerNotificationController::class, 'archive'])->whereNumber('borrowerNotification');
+        Route::post('/notifications/clear-all', [BorrowerNotificationController::class, 'clearAll']);
+        Route::delete('/notifications/clear-all', [BorrowerNotificationController::class, 'clearAll']);
+        Route::delete('/notifications/{borrowerNotification}', [BorrowerNotificationController::class, 'destroy']);
+        Route::post('/notifications/{borrowerNotification}/read', [BorrowerNotificationController::class, 'markRead']);
+        Route::post('/notifications/{borrowerNotification}/unread', [BorrowerNotificationController::class, 'markUnread']);
+        Route::post('/notifications/{borrowerNotification}/archive', [BorrowerNotificationController::class, 'archive']);
         Route::get('/notification-preferences', [NotificationPreferenceController::class, 'show']);
         Route::put('/notification-preferences', [NotificationPreferenceController::class, 'update']);
         Route::post('/profile', [BorrowerPortalController::class, 'updateProfile']);

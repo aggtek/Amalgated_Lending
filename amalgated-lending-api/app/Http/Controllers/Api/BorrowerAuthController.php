@@ -8,9 +8,8 @@ use App\Models\Role;
 use App\Models\User;
 use App\Services\ActivityLogger;
 use App\Services\AuthSecurityRecorder;
-use App\Services\BorrowerChatLeadService;
 use App\Services\BorrowerOtpService;
-use App\Support\AuthRateLimit;
+use App\Support\AuthRateLimiter;
 use App\Support\PublicStorageUrl;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -112,8 +111,6 @@ class BorrowerAuthController extends Controller
             return $user->refresh();
         });
 
-        app(BorrowerChatLeadService::class)->ensureForUser($user);
-
         $logger->log($user, 'auth.borrower_register');
         $otpResult = $otp->requestCode($user);
 
@@ -175,7 +172,7 @@ class BorrowerAuthController extends Controller
         $authUser = auth('api')->user();
         $logger->log($authUser, 'auth.borrower_login');
         $security->recordSuccess('borrower_api', $authUser);
-        AuthRateLimit::clearBorrowerLogin($request, $login);
+        AuthRateLimiter::clearAfterSuccessfulLogin($request, false);
 
         return response()->json([
             'ok' => true,
@@ -267,7 +264,7 @@ class BorrowerAuthController extends Controller
         $authUser = auth('api')->user();
         $logger->log($authUser, 'auth.borrower_otp_login');
         $security->recordSuccess('borrower_otp', $authUser);
-        AuthRateLimit::clearOtpVerify($request, $data['username']);
+        AuthRateLimiter::clearAfterSuccessfulLogin($request, false);
 
         return response()->json([
             'ok' => true,
